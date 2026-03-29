@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>VOID PULSE</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; font-family: 'Georgia', serif; }
+  canvas { display: block; cursor: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W, H;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// Audio
+const AC = new (window.AudioContext || window.webkitAudioContext)();
+function playSound(type) {
+  try {
+    const o = AC.createOscillator();
+    const g = AC.createGain();
+    o.connect(g); g.connect(AC.destination);
+    if (type === 'pulse') {
+      o.frequency.setValueAtTime(200, AC.currentTime);
+      o.frequency.exponentialRampToValueAtTime(40, AC.currentTime + 0.3);
+      g.gain.setValueAtTime(0.3, AC.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + 0.3);
+    } else if (type === 'collect') {
+      o.type = 'sine';
+      o.frequency.setValueAtTime(440, AC.currentTime);
+      o.frequency.exponentialRampToValueAtTime(880, AC.currentTime + 0.15);
+      g.gain.setValueAtTime(0.2, AC.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + 0.2);
+    } else if (type === 'death') {
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(150, AC.currentTime);
+      o.frequency.exponentialRampToValueAtTime(20, AC.currentTime + 0.8);
+      g.gain.setValueAtTime(0.4, AC.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + 0.8);
+    } else if (type === 'hit') {
+      o.type = 'square';
+      o.frequency.setValueAtTime(80, AC.currentTime);
+      g.gain.setValueAtTime(0.2, AC.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + 0.1);
+    }
+    o.start();
+    o.stop(AC.currentTime + 1);
+  } catch(e) {}
+}
+
+// State
+const STATE = { TITLE: 0, PLAY: 1, DEAD: 2 };
+let state = STATE.TITLE;
+let score, hiScore = parseInt(localStorage.getItem('vp_hi') || '0');
+let light, player, enemies, orbs, particles, pulses, frame;
+let mouse = { x: W/2, y: H/2 };
+let spawnTimer, orbTimer, difficulty;
+
+function init() {
+  score = 0;
+  light = 100;
+  frame = 0;
+  spawnTimer = 0;
+  orbTimer = 0;
+  difficulty = 1;
+  player = { x: W/2, y: H/2, r: 14, pulse: 0, invincible: 0, trail: [] };
+  enemies = [];
+  orbs = [];
+  particles = [];
+  pulses = [];
+}
+
+// Particles
+function spawnParticles(x, y, color, count, speed) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const spd = speed * (0.5 + Math.random());
+    particles.push({ x, y, vx: Math.cos(angle)*spd, vy: Math.sin(angle)*spd, life: 1, color, r: 2 + Math.random()*3 });
+  }
+}
+
+// Enemy
+function spawnEnemy() {
+  const side = Math.floor(Math.random() * 4);
+  let x, y;
+  const pad = 40;
+  if (side === 0) { x = Math.random()*W; y = -pad; }
+  else if (side === 1) { x = W+pad; y = Math.random()*H; }
+  else if (side === 2) { x = Math.random()*W; y = H+pad; }
+  else { x = -pad; y = Math.random()*H; }
+  const spd = (0.8 + Math.random()*0.6) * Math.min(difficulty, 3);
+  enemies.push({ x, y, r: 16 + Math.random()*8, spd, pulse: Math.random()*Math.PI*2, hp: 1, tentacles: [] });
+}
+
+// Orb
+function spawnOrb() {
+  const pad = 60;
+  orbs.push({
+    x: pad + Math.random()*(W-pad*2),
+    y: pad + Math.random()*(H-pad*2),
+    r: 7,
+    pulse: Math.random()*Math.PI*2,
+    life: 1
+  });
+}
+
+// Input
+window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+window.addEventListener('touchmove', e => { e.preventDefault(); mouse.x = e.touches[0].clientX; mouse.y = e.touches[0].clientY; }, { passive: false });
+
+function doPulse() {
+  if (state === STATE.PLAY && light > 10) {
+    light = Math.max(5, light - 30);
+    playSound('pulse');
+    pulses.push({ x: player.x, y: player.y, r: 0, maxR: 220, life: 1 });
+    // Repel enemies
+    enemies.forEach(e => {
+      const dx = e.x - player.x, dy = e.y - player.y;
+      const dist = Math.sqrt(dx*dx+dy*dy) || 1;
+      const force = 18;
+      e.x += (dx/dist)*force;
+      e.y += (dy/dist)*force;
+    });
+    spawnParticles(player.x, player.y, '#aaf', 20, 5);
+  }
+}
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (state === STATE.TITLE || state === STATE.DEAD) startGame();
+    else doPulse();
+  }
+});
+
+window.addEventListener('click', () => {
+  if (state === STATE.TITLE || state === STATE.DEAD) startGame();
+  else doPulse();
+});
+
+window.addEventListener('touchend', e => {
+  if (state === STATE.TITLE || state === STATE.DEAD) startGame();
+  else doPulse();
+});
+
+function startGame() {
+  if (AC.state === 'suspended') AC.resume();
+  init();
+  state = STATE.PLAY;
+}
+
+function die() {
+  state = STATE.DEAD;
+  playSound('death');
+  spawnParticles(player.x, player.y, '#fff', 40, 8);
+  spawnParticles(player.x, player.y, '#88f', 30, 5);
+  if (score > hiScore) { hiScore = score; localStorage.setItem('vp_hi', hiScore); }
+}
+
+// Draw helpers
+function glowCircle(x, y, r, color, blur, alpha=1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.shadowBlur = blur;
+  ctx.shadowColor = color;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawTitle() {
+  // Background
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  // Animated bg orbs
+  const t = Date.now()/1000;
+  for (let i = 0; i < 12; i++) {
+    const x = W*(0.1 + 0.8*((i*137.5%100)/100));
+    const y = H*(0.1 + 0.8*((i*97.3%100)/100));
+    const r = 2 + Math.sin(t + i)*1.5;
+    glowCircle(x, y, r, `hsl(${220+i*10}, 80%, 60%)`, 20, 0.3);
+  }
+
+  // Title
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.shadowBlur = 40;
+  ctx.shadowColor = '#44f';
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold ${Math.min(W*0.12, 90)}px Georgia`;
+  ctx.fillText('VOID', W/2, H*0.35);
+  ctx.shadowColor = '#f4f';
+  ctx.fillStyle = '#ccf';
+  ctx.fillText('PULSE', W/2, H*0.35 + Math.min(W*0.12, 90)*1.1);
+  ctx.restore();
+
+  // Subtitle
+  const blink = Math.sin(t*3) > 0;
+  if (blink) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(200,200,255,0.8)';
+    ctx.font = `${Math.min(W*0.025, 22)}px Georgia`;
+    ctx.shadowBlur = 10;
+    ctx.shadowColor = '#aaf';
+    ctx.fillText('CLICK OR PRESS SPACE TO BEGIN', W/2, H*0.7);
+    ctx.restore();
+  }
+
+  // Instructions
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(150,150,200,0.6)';
+  ctx.font = `${Math.min(W*0.018, 16)}px Georgia`;
+  ctx.fillText('MOVE: Mouse/Touch  •  PULSE: Click/Space  •  Collect light to survive', W/2, H*0.78);
+  ctx.restore();
+
+  if (hiScore > 0) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,220,100,0.7)';
+    ctx.font = `${Math.min(W*0.02, 18)}px Georgia`;
+    ctx.fillText(`BEST: ${hiScore}`, W/2, H*0.85);
+    ctx.restore();
+  }
+}
+
+function drawDead() {
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.shadowBlur = 30;
+  ctx.shadowColor = '#f44';
+  ctx.fillStyle = '#fcc';
+  ctx.font = `bold ${Math.min(W*0.09, 72)}px Georgia`;
+  ctx.fillText('YOU FADED', W/2, H*0.38);
+
+  ctx.shadowColor = '#aaf';
+  ctx.fillStyle = '#fff';
+  ctx.font = `${Math.min(W*0.045, 36)}px Georgia`;
+  ctx.fillText(`SCORE: ${score}`, W/2, H*0.52);
+
+  if (score >= hiScore) {
+    ctx.fillStyle = '#ffd700';
+    ctx.shadowColor = '#ffd700';
+    ctx.font = `${Math.min(W*0.03, 24)}px Georgia`;
+    ctx.fillText('✦ NEW BEST ✦', W/2, H*0.60);
+  } else {
+    ctx.fillStyle = 'rgba(200,200,255,0.7)';
+    ctx.font = `${Math.min(W*0.025, 20)}px Georgia`;
+    ctx.fillText(`BEST: ${hiScore}`, W/2, H*0.60);
+  }
+
+  const blink = Math.sin(Date.now()/300) > 0;
+  if (blink) {
+    ctx.fillStyle = 'rgba(200,200,255,0.9)';
+    ctx.shadowColor = '#aaf';
+    ctx.font = `${Math.min(W*0.025, 20)}px Georgia`;
+    ctx.fillText('CLICK OR SPACE TO RISE AGAIN', W/2, H*0.74);
+  }
+  ctx.restore();
+}
+
+function update() {
+  frame++;
+  difficulty = 1 + score * 0.003;
+
+  // Move player toward mouse smoothly
+  const dx = mouse.x - player.x, dy = mouse.y - player.y;
+  const dist = Math.sqrt(dx*dx+dy*dy);
+  const spd = Math.min(dist, 5.5);
+  if (dist > 2) {
+    player.x += (dx/dist)*spd;
+    player.y += (dy/dist)*spd;
+  }
+  player.x = Math.max(player.r, Math.min(W-player.r, player.x));
+  player.y = Math.max(player.r, Math.min(H-player.r, player.y));
+
+  // Trail
+  player.trail.push({ x: player.x, y: player.y, life: 1 });
+  if (player.trail.length > 18) player.trail.shift();
+  player.trail.forEach(t => t.life -= 0.06);
+
+  player.pulse = (player.pulse + 0.05) % (Math.PI*2);
+  if (player.invincible > 0) player.invincible--;
+
+  // Light drain
+  light -= 0.04 + difficulty * 0.01;
+  if (light <= 0) { light = 0; die(); return; }
+
+  // Spawn enemies
+  spawnTimer++;
+  const spawnRate = Math.max(25, 90 - score * 0.5);
+  if (spawnTimer >= spawnRate) { spawnEnemy(); spawnTimer = 0; }
+
+  // Spawn orbs
+  orbTimer++;
+  if (orbTimer >= 120 && orbs.length < 5) { spawnOrb(); orbTimer = 0; }
+
+  // Update enemies
+  enemies.forEach(e => {
+    const dx = player.x - e.x, dy = player.y - e.y;
+    const dist = Math.sqrt(dx*dx+dy*dy) || 1;
+    e.x += (dx/dist)*e.spd;
+    e.y += (dy/dist)*e.spd;
+    e.pulse = (e.pulse + 0.07) % (Math.PI*2);
+
+    // Collision with player
+    if (dist < e.r + player.r - 4 && player.invincible <= 0) {
+      light = Math.max(0, light - 18);
+      player.invincible = 45;
+      playSound('hit');
+      spawnParticles(player.x, player.y, '#f88', 12, 4);
+      if (light <= 0) { die(); return; }
+    }
+  });
+
+  // Update orbs
+  orbs.forEach(o => { o.pulse = (o.pulse + 0.08) % (Math.PI*2); });
+
+  // Check orb collection
+  orbs = orbs.filter(o => {
+    const dx = player.x - o.x, dy = player.y - o.y;
+    const dist = Math.sqrt(dx*dx+dy*dy);
+    if (dist < player.r + o.r + 4) {
+      light = Math.min(100, light + 22);
+      score += 10;
+      playSound('collect');
+      spawnParticles(o.x, o.y, '#ffd700', 15, 4);
+      return false;
+    }
+    return true;
+  });
+
+  score += 0.02 * difficulty;
+
+  // Update pulses
+  pulses.forEach(p => { p.r += 14; p.life = 1 - p.r/p.maxR; });
+  pulses = pulses.filter(p => p.life > 0);
+
+  // Update particles
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vx *= 0.93; p.vy *= 0.93; p.life -= 0.03; });
+  particles = particles.filter(p => p.life > 0);
+}
+
+function draw() {
+  // Background
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle vignette
+  const vg = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W,H)*0.7);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,10,0.7)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Player light aura
+  const lightR = (player.r + 60 + Math.sin(player.pulse)*8) * (light/100);
+  const aura = ctx.createRadialGradient(player.x, player.y, 0, player.x, player.y, lightR + 80);
+  aura.addColorStop(0, `rgba(100,120,255,${0.12*(light/100)})`);
+  aura.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, lightR + 80, 0, Math.PI*2);
+  ctx.fill();
+
+  // Draw pulses
+  pulses.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = p.life * 0.7;
+    ctx.strokeStyle = '#aaf';
+    ctx.lineWidth = 3;
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = '#88f';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // Draw orbs
+  orbs.forEach(o => {
+    const pulse = Math.sin(o.pulse) * 0.3 + 0.7;
+    ctx.save();
+    ctx.shadowBlur = 20 * pulse;
+    ctx.shadowColor = '#ffd700';
+    ctx.fillStyle = `rgba(255, 215, 0, ${pulse})`;
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, o.r * pulse, 0, Math.PI*2);
+    ctx.fill();
+    // Inner bright core
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, o.r * 0.4, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Draw enemies
+  enemies.forEach(e => {
+    const pulse = Math.sin(e.pulse) * 0.2 + 0.8;
+    ctx.save();
+    ctx.shadowBlur = 15;
+    ctx.shadowColor = '#a030f0';
+    ctx.fillStyle = `rgba(100, 0, 160, ${0.85 * pulse})`;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r * pulse, 0, Math.PI*2);
+    ctx.fill();
+    // Tentacles
+    for (let i = 0; i < 6; i++) {
+      const angle = (i/6)*Math.PI*2 + e.pulse*0.5;
+      const len = e.r * (0.8 + Math.sin(e.pulse*2 + i)*0.4);
+      ctx.strokeStyle = `rgba(160, 0, 220, 0.6)`;
+      ctx.lineWidth = 2;
+      ctx.shadowBlur = 8;
+      ctx.shadowColor = '#f0f';
+      ctx.beginPath();
+      ctx.moveTo(e.x + Math.cos(angle)*e.r*0.5, e.y + Math.sin(angle)*e.r*0.5);
+      ctx.lineTo(e.x + Math.cos(angle)*len, e.y + Math.sin(angle)*len);
+      ctx.stroke();
+    }
+    // Dark eye
+    ctx.shadowBlur = 5;
+    ctx.fillStyle = '#ff0044';
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r * 0.25, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Draw trail
+  player.trail.forEach((t, i) => {
+    const alpha = t.life * 0.4 * (i/player.trail.length);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowBlur = 10;
+    ctx.shadowColor = '#88f';
+    ctx.fillStyle = '#aaf';
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, player.r * 0.4 * (i/player.trail.length), 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Draw player
+  if (player.invincible <= 0 || Math.floor(frame/4)%2 === 0) {
+    const pr = player.r + Math.sin(player.pulse)*3;
+    // Outer glow
+    ctx.save();
+    ctx.shadowBlur = 40;
+    ctx.shadowColor = `rgba(120,140,255,${0.6 + light/200})`;
+    ctx.fillStyle = `rgba(180,200,255,${0.15 + light/300})`;
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, pr + 12, 0, Math.PI*2);
+    ctx.fill();
+    // Core
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = '#fff';
+    ctx.fillStyle = '#ddeeff';
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, pr, 0, Math.PI*2);
+    ctx.fill();
+    // Inner bright
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, pr * 0.5, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Draw particles
+  particles.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.shadowBlur = 8;
+    ctx.shadowColor = p.color;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // HUD
+  // Score
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(200,210,255,0.9)';
+  ctx.shadowBlur = 10;
+  ctx.shadowColor = '#aaf';
+  ctx.font = `bold ${Math.min(W*0.035, 28)}px Georgia`;
+  ctx.fillText(Math.floor(score), W/2, 44);
+  ctx.fillStyle = 'rgba(150,160,200,0.5)';
+  ctx.font = `${Math.min(W*0.018, 14)}px Georgia`;
+  ctx.fillText(`BEST: ${hiScore}`, W/2, 64);
+  ctx.restore();
+
+  // Light bar
+  const barW = 160, barH = 12, barX = 20, barY = 20;
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 6);
+  ctx.fill();
+  const lightColor = light > 50 ? `rgba(100,150,255,0.9)` : light > 25 ? `rgba(255,180,50,0.9)` : `rgba(255,60,60,0.9)`;
+  ctx.shadowBlur = 10;
+  ctx.shadowColor = lightColor;
+  ctx.fillStyle = lightColor;
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW*(light/100), barH, 6);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 6);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(200,200,255,0.6)';
+  ctx.font = `10px Georgia`;
+  ctx.textAlign = 'left';
+  ctx.fillText('LIGHT', barX, barY - 4);
+  ctx.restore();
+
+  // Pulse hint bottom
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(150,150,200,0.35)';
+  ctx.font = `${Math.min(W*0.015, 13)}px Georgia`;
+  ctx.fillText('CLICK or SPACE → PULSE', W/2, H - 16);
+  ctx.restore();
+
+  // Low light warning
+  if (light < 25) {
+    const alpha = (Math.sin(frame*0.15)+1)*0.15;
+    ctx.save();
+    ctx.fillStyle = `rgba(255,0,0,${alpha})`;
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = `rgba(255,100,100,${0.5 + alpha*2})`;
+    ctx.font = `bold ${Math.min(W*0.025, 20)}px Georgia`;
+    ctx.shadowBlur = 15;
+    ctx.shadowColor = '#f00';
+    ctx.fillText('COLLECT LIGHT', W/2, H - 50);
+    ctx.restore();
+  }
+}
+
+function loop() {
+  requestAnimationFrame(loop);
+  if (state === STATE.TITLE) { drawTitle(); return; }
+  if (state === STATE.DEAD) { draw(); drawDead(); return; }
+  update();
+  draw();
+}
+
+init();
+loop();
+</script>
+</body>
+</html>
